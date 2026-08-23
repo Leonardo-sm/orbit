@@ -1,0 +1,33 @@
+export const ptBR = {
+  common: {
+    send: 'Enviar',
+    cancel: 'Cancelar',
+    save: 'Salvar',
+    add: 'Adicionar',
+    loading: 'Carregando…',
+  },
+  navigation: {
+    home: 'Início',
+    projects: 'Projetos',
+    initiatives: 'Iniciativas',
+    code: 'Código',
+    jira: 'Jira',
+    settings: 'Configurações',
+    newInitiative: 'Nova iniciativa',
+  },
+  chat: {
+    messageLabel: 'Mensagem para o Orbit',
+    placeholder: 'Converse, planeje ou investigue…',
+    send: 'Enviar',
+    interrupt: 'Interromper resposta',
+    hint: 'Enter para enviar · Shift + Enter para nova linha',
+    emptyMessage: 'Escreva uma mensagem.',
+    newConversation: 'Nova conversa',
+    conversations: 'Conversas',
+    recentConversations: 'Conversas recentes',
+    noConversations: 'Suas conversas vão aparecer aqui.',
+    thinking: 'Orbit está pensando…',
+    openError: 'Não foi possível abrir o histórico deste chat.',
+    sendError: 'A resposta não foi concluída. Sua mensagem continua no campo de texto.',
+  },
+} as const;

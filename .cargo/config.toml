@@ -1,0 +1,6 @@
+[alias]
+check-all = "check --all-targets"
+fmt-check = "fmt --all -- --check"
+lint = "clippy --all-targets -- -D warnings"
+test-all = "test --all-targets"
+

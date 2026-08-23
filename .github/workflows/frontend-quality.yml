@@ -1,0 +1,72 @@
+name: Frontend quality
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'e2e/**'
+      - '.storybook/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'playwright.config.ts'
+      - 'tsconfig*.json'
+      - 'vite.config.ts'
+      - 'vitest.storybook.config.ts'
+      - 'eslint.config.js'
+      - '.prettierrc.json'
+      - '.github/workflows/frontend-quality.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'e2e/**'
+      - '.storybook/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'playwright.config.ts'
+      - 'tsconfig*.json'
+      - 'vite.config.ts'
+      - 'vitest.storybook.config.ts'
+      - 'eslint.config.js'
+      - '.prettierrc.json'
+      - '.github/workflows/frontend-quality.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Format, lint, test, and build
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npm exec playwright install chromium
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Run lint
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Run Storybook tests
+        run: npm run test:storybook
+
+      - name: Run E2E tests
+        run: npm run e2e
+
+      - name: Build application
+        run: npm run build

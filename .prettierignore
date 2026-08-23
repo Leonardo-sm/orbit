@@ -1,0 +1,9 @@
+coverage/
+dist/
+node_modules/
+playwright-report/
+src-tauri/target/
+src-tauri/gen/
+storybook-static/
+test-results/
+src/routeTree.gen.ts
