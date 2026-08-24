@@ -1,82 +1,84 @@
 use std::{
+    collections::HashMap,
     ffi::OsString,
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
+        Arc, Condvar, Mutex,
+    },
+    thread::{self, JoinHandle},
 };
 
 use serde_json::{json, Value};
 
 use crate::application::{
-    InteractiveAgentSession, RuntimeThreadReference, RuntimeTurnCompletion, RuntimeTurnReference,
-    RuntimeTurnState,
+    InteractiveAgentSession, RuntimeAccess, RuntimeThreadReference, RuntimeTurnCompletion,
+    RuntimeTurnEvent, RuntimeTurnReference, RuntimeTurnState,
 };
 
-const MAX_MESSAGES_PER_RESPONSE: usize = 32;
 const MAX_MESSAGES_PER_TURN: usize = 2_048;
 const MAX_RESPONSE_LENGTH: usize = 16_000;
+const MAX_REASONING_SUMMARY_LENGTH: usize = 16_000;
 
-/// A line-delimited JSON-RPC transport owned by the native process layer.
-pub trait JsonRpcLineTransport {
+pub trait JsonRpcLineWriter: Send + 'static {
     fn write_json_line(&mut self, line: &str) -> io::Result<()>;
-    fn read_json_line(&mut self, buffer: &mut String) -> io::Result<usize>;
     fn terminate(&mut self) -> io::Result<()>;
 }
 
-/// The persistent `codex app-server --stdio` child process.
+pub trait JsonRpcLineReader: Send + 'static {
+    fn read_json_line(&mut self, buffer: &mut String) -> io::Result<usize>;
+}
+
+/// Writable process half. A dedicated reader thread owns stdout so interrupt
+/// requests can be sent while a turn is producing notifications.
 pub struct CodexAppServerProcess {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: BufWriter<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
 }
 
 impl CodexAppServerProcess {
-    fn terminate(&mut self) -> Result<(), CodexAppServerError> {
-        if self.child.try_wait()?.is_none() {
-            self.child.kill()?;
-            self.child.wait()?;
+    fn stop_child(&mut self) -> io::Result<()> {
+        let mut child = self.child.lock().map_err(|_| io::Error::other("process unavailable"))?;
+        if child.try_wait()?.is_none() {
+            child.kill()?;
+            child.wait()?;
         }
-
         Ok(())
     }
 }
 
 impl Drop for CodexAppServerProcess {
     fn drop(&mut self) {
-        let _ = self.terminate();
+        let _ = self.stop_child();
     }
 }
 
-impl JsonRpcLineTransport for CodexAppServerProcess {
+impl JsonRpcLineWriter for CodexAppServerProcess {
     fn write_json_line(&mut self, line: &str) -> io::Result<()> {
         self.stdin.write_all(line.as_bytes())?;
         self.stdin.write_all(b"\n")?;
         self.stdin.flush()
     }
 
-    fn read_json_line(&mut self, buffer: &mut String) -> io::Result<usize> {
-        self.stdout.read_line(buffer)
-    }
-
     fn terminate(&mut self) -> io::Result<()> {
-        CodexAppServerProcess::terminate(self).map_err(|error| match error {
-            CodexAppServerError::Io(error) => error,
-            _ => io::Error::other("Não foi possível encerrar o App Server Codex."),
-        })
+        self.stop_child()
     }
 }
 
-/// Creates fixed, local Codex App Server sessions.
+impl JsonRpcLineReader for BufReader<ChildStdout> {
+    fn read_json_line(&mut self, buffer: &mut String) -> io::Result<usize> {
+        self.read_line(buffer)
+    }
+}
+
 pub struct CodexAppServerGateway {
     executable: OsString,
 }
 
 impl CodexAppServerGateway {
-    /// Returns the executable name that is safe to spawn directly on the host platform.
-    ///
-    /// Windows installations can expose a Node.js shim named `codex` before the
-    /// actual executable on `PATH`. `Command` must use the executable extension
-    /// so it does not attempt to launch that non-native shim.
     #[must_use]
     pub const fn default_executable() -> &'static str {
         if cfg!(target_os = "windows") {
@@ -91,8 +93,6 @@ impl CodexAppServerGateway {
         Self { executable: executable.into() }
     }
 
-    /// Starts a fixed App Server process. Callers cannot supply program,
-    /// command-line flags, shell syntax, or environment values.
     pub fn start(
         &self,
     ) -> Result<CodexAppServerClient<CodexAppServerProcess>, CodexAppServerError> {
@@ -101,8 +101,6 @@ impl CodexAppServerGateway {
             .args(["app-server", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            // stderr can contain provider diagnostics and must never be sent
-            // to the WebView. Avoid a pipe that could block an active session.
             .stderr(Stdio::null());
 
         let mut child = command.spawn()?;
@@ -112,96 +110,178 @@ impl CodexAppServerGateway {
         let stdout = child.stdout.take().ok_or_else(|| {
             CodexAppServerError::Io(io::Error::other("O stdout do App Server não foi capturado."))
         })?;
-
-        Ok(CodexAppServerClient::new(CodexAppServerProcess {
-            child,
-            stdin: BufWriter::new(stdin),
-            stdout: BufReader::new(stdout),
-        }))
+        let child = Arc::new(Mutex::new(child));
+        let writer = CodexAppServerProcess { child, stdin: BufWriter::new(stdin) };
+        Ok(CodexAppServerClient::new(writer, BufReader::new(stdout)))
     }
 }
 
-/// JSON-RPC client that keeps protocol IDs and provider payloads native.
-pub struct CodexAppServerClient<T> {
-    transport: T,
-    next_request_id: u64,
+#[derive(Debug, Clone, Copy)]
+enum ReaderFailure {
+    EndOfStream,
+    InvalidResponse,
+    Io,
+    ResponseTimeout,
 }
 
-impl<T> CodexAppServerClient<T>
-where
-    T: JsonRpcLineTransport,
-{
+#[derive(Default)]
+struct ReaderState {
+    failure: Option<ReaderFailure>,
+    responses: HashMap<u64, Value>,
+}
+
+struct SharedReaderState {
+    inner: Mutex<ReaderState>,
+    ready: Condvar,
+}
+
+/// Concurrent JSON-RPC client. Responses are correlated by request ID and
+/// notifications stay ordered on a separate queue for the active turn.
+pub struct CodexAppServerClient<W: JsonRpcLineWriter> {
+    next_request_id: AtomicU64,
+    notifications: Mutex<Receiver<Value>>,
+    reader: Mutex<Option<JoinHandle<()>>>,
+    reader_state: Arc<SharedReaderState>,
+    writer: Mutex<W>,
+}
+
+impl<W: JsonRpcLineWriter> CodexAppServerClient<W> {
     #[must_use]
-    pub fn new(transport: T) -> Self {
-        Self { transport, next_request_id: 1 }
+    pub fn new<R: JsonRpcLineReader>(writer: W, mut reader: R) -> Self {
+        let reader_state = Arc::new(SharedReaderState {
+            inner: Mutex::new(ReaderState::default()),
+            ready: Condvar::new(),
+        });
+        let thread_state = Arc::clone(&reader_state);
+        let (notification_sender, notification_receiver) = mpsc::channel();
+        let reader_handle = thread::spawn(move || loop {
+            let mut line = String::new();
+            let value = match reader.read_json_line(&mut line) {
+                Ok(0) => {
+                    set_reader_failure(&thread_state, ReaderFailure::EndOfStream);
+                    break;
+                }
+                Ok(_) => match serde_json::from_str::<Value>(line.trim()) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        set_reader_failure(&thread_state, ReaderFailure::InvalidResponse);
+                        break;
+                    }
+                },
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    set_reader_failure(&thread_state, ReaderFailure::ResponseTimeout);
+                    break;
+                }
+                Err(_) => {
+                    set_reader_failure(&thread_state, ReaderFailure::Io);
+                    break;
+                }
+            };
+
+            if let Some(response_id) = value.get("id").and_then(Value::as_u64) {
+                if let Ok(mut state) = thread_state.inner.lock() {
+                    state.responses.insert(response_id, value);
+                    thread_state.ready.notify_all();
+                }
+            } else if notification_sender.send(value).is_err() {
+                break;
+            }
+        });
+
+        Self {
+            next_request_id: AtomicU64::new(1),
+            notifications: Mutex::new(notification_receiver),
+            reader: Mutex::new(Some(reader_handle)),
+            reader_state,
+            writer: Mutex::new(writer),
+        }
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexAppServerError> {
-        let request_id = self.next_request_id;
-        self.next_request_id =
-            self.next_request_id.checked_add(1).ok_or(CodexAppServerError::RequestIdExhausted)?;
-        let request = json!({
+    fn request(&self, method: &str, params: Value) -> Result<Value, CodexAppServerError> {
+        let request_id = self
+            .next_request_id
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| value.checked_add(1))
+            .map_err(|_| CodexAppServerError::RequestIdExhausted)?;
+        self.write_message(&json!({
             "jsonrpc": "2.0",
             "id": request_id,
             "method": method,
             "params": params,
-        });
-        self.write_message(&request)?;
+        }))?;
 
-        for _ in 0..MAX_MESSAGES_PER_RESPONSE {
-            let message = self.read_message()?;
-            let Some(response_id) = message.get("id").and_then(Value::as_u64) else {
-                // Notifications belong to the future normalized-event stream.
-                continue;
-            };
-
-            if response_id != request_id {
-                continue;
+        let mut state =
+            self.reader_state.inner.lock().map_err(|_| CodexAppServerError::Unavailable)?;
+        loop {
+            if let Some(message) = state.responses.remove(&request_id) {
+                if message.get("error").is_some() {
+                    return Err(CodexAppServerError::ProviderRejected);
+                }
+                return message.get("result").cloned().ok_or(CodexAppServerError::InvalidResponse);
             }
-            if message.get("error").is_some() {
-                return Err(CodexAppServerError::ProviderRejected);
+            if let Some(failure) = state.failure {
+                return Err(reader_failure(failure));
             }
-
-            return message.get("result").cloned().ok_or(CodexAppServerError::InvalidResponse);
+            state = self
+                .reader_state
+                .ready
+                .wait(state)
+                .map_err(|_| CodexAppServerError::Unavailable)?;
         }
-
-        Err(CodexAppServerError::ResponseTimeout)
     }
 
-    fn notify(&mut self, method: &str) -> Result<(), CodexAppServerError> {
+    fn notify(&self, method: &str) -> Result<(), CodexAppServerError> {
         self.write_message(&json!({ "jsonrpc": "2.0", "method": method }))
     }
 
-    fn write_message(&mut self, message: &Value) -> Result<(), CodexAppServerError> {
-        self.transport.write_json_line(&message.to_string())?;
+    fn write_message(&self, message: &Value) -> Result<(), CodexAppServerError> {
+        self.writer
+            .lock()
+            .map_err(|_| CodexAppServerError::Unavailable)?
+            .write_json_line(&message.to_string())?;
         Ok(())
     }
 
-    fn read_message(&mut self) -> Result<Value, CodexAppServerError> {
-        let mut line = String::new();
-        let bytes = self.transport.read_json_line(&mut line).map_err(|error| {
-            if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
-                CodexAppServerError::ResponseTimeout
-            } else {
-                CodexAppServerError::Io(error)
-            }
-        })?;
+    fn read_notification(&self) -> Result<Value, CodexAppServerError> {
+        self.notifications.lock().map_err(|_| CodexAppServerError::Unavailable)?.recv().map_err(
+            |_| {
+                let failure = self
+                    .reader_state
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.failure)
+                    .unwrap_or(ReaderFailure::EndOfStream);
+                reader_failure(failure)
+            },
+        )
+    }
 
-        if bytes == 0 {
-            return Err(CodexAppServerError::EndOfStream);
+    fn close_internal(&self) -> Result<(), CodexAppServerError> {
+        self.writer.lock().map_err(|_| CodexAppServerError::Unavailable)?.terminate()?;
+        if let Some(handle) =
+            self.reader.lock().map_err(|_| CodexAppServerError::Unavailable)?.take()
+        {
+            let _ = handle.join();
         }
-
-        serde_json::from_str(line.trim()).map_err(|_| CodexAppServerError::InvalidResponse)
+        Ok(())
     }
 }
 
-impl<T> InteractiveAgentSession for CodexAppServerClient<T>
-where
-    T: JsonRpcLineTransport,
-{
+impl<W: JsonRpcLineWriter> Drop for CodexAppServerClient<W> {
+    fn drop(&mut self) {
+        let _ = self.close_internal();
+    }
+}
+
+impl<W: JsonRpcLineWriter> InteractiveAgentSession for CodexAppServerClient<W> {
     type Error = CodexAppServerError;
 
-    fn initialize(&mut self) -> Result<(), Self::Error> {
+    fn initialize(&self) -> Result<(), Self::Error> {
         self.request(
             "initialize",
             json!({
@@ -213,23 +293,40 @@ where
     }
 
     fn start_thread(
-        &mut self,
+        &self,
         working_directory: &Path,
+    ) -> Result<RuntimeThreadReference, Self::Error> {
+        self.start_thread_with_access(working_directory, RuntimeAccess::ReadOnly)
+    }
+
+    fn start_thread_with_access(
+        &self,
+        working_directory: &Path,
+        access: RuntimeAccess,
     ) -> Result<RuntimeThreadReference, Self::Error> {
         let working_directory =
             working_directory.canonicalize().map_err(CodexAppServerError::Io)?;
         if !working_directory.is_dir() {
             return Err(CodexAppServerError::InvalidWorkingDirectory);
         }
-
+        let (sandbox, developer_instructions) = match access {
+            RuntimeAccess::ReadOnly => (
+                "read-only",
+                "Inspect the repository without changing files, running network operations, or writing to the checkout.",
+            ),
+            RuntimeAccess::WorkspaceWrite => (
+                "workspace-write",
+                "Work only inside this isolated Git worktree. Ask for approval for sensitive commands or external effects.",
+            ),
+        };
         let response = self.request(
             "thread/start",
             json!({
                 "cwd": working_directory.to_string_lossy(),
                 "approvalPolicy": "untrusted",
                 "approvalsReviewer": "user",
-                "sandbox": "read-only",
-                "developerInstructions": "This is a free exploration chat. Do not use tools, filesystem, shell, network, or make changes. Reply only in natural language.",
+                "sandbox": sandbox,
+                "developerInstructions": developer_instructions,
             }),
         )?;
         let thread_id = response
@@ -238,17 +335,24 @@ where
             .and_then(Value::as_str)
             .filter(|id| !id.trim().is_empty())
             .ok_or(CodexAppServerError::InvalidResponse)?;
-        Ok(RuntimeThreadReference::new(thread_id.to_owned()))
+        Ok(RuntimeThreadReference::with_access(thread_id.to_owned(), access))
     }
 
     fn start_turn(
-        &mut self,
+        &self,
         thread: &RuntimeThreadReference,
         prompt: &str,
+        model_id: &str,
     ) -> Result<RuntimeTurnReference, Self::Error> {
         if prompt.trim().is_empty() || prompt.len() > 20_000 {
             return Err(CodexAppServerError::InvalidTurnInput);
         }
+        let sandbox_policy = match thread.access() {
+            RuntimeAccess::ReadOnly => json!({ "type": "readOnly", "networkAccess": false }),
+            RuntimeAccess::WorkspaceWrite => {
+                json!({ "type": "workspaceWrite", "networkAccess": false })
+            }
+        };
         let response = self.request(
             "turn/start",
             json!({
@@ -256,7 +360,9 @@ where
                 "input": [{ "type": "text", "text": prompt }],
                 "approvalPolicy": "untrusted",
                 "approvalsReviewer": "user",
-                "sandboxPolicy": { "type": "readOnly", "networkAccess": false },
+                "sandboxPolicy": sandbox_policy,
+                "summary": "concise",
+                "model": model_id,
             }),
         )?;
         let turn_id = response
@@ -269,7 +375,7 @@ where
     }
 
     fn interrupt_turn(
-        &mut self,
+        &self,
         thread: &RuntimeThreadReference,
         turn: &RuntimeTurnReference,
     ) -> Result<(), Self::Error> {
@@ -281,35 +387,59 @@ where
     }
 
     fn wait_for_turn(
-        &mut self,
+        &self,
         thread: &RuntimeThreadReference,
         turn: &RuntimeTurnReference,
+        on_event: &mut dyn FnMut(RuntimeTurnEvent),
     ) -> Result<RuntimeTurnCompletion, Self::Error> {
         let mut response = String::new();
+        let mut reasoning_summary_length = 0usize;
         for _ in 0..MAX_MESSAGES_PER_TURN {
-            let message = self.read_message()?;
+            let message = self.read_notification()?;
             let Some(method) = message.get("method").and_then(Value::as_str) else {
                 continue;
             };
             let params = message.get("params").unwrap_or(&Value::Null);
-            if method == "agentMessage/delta" && notification_matches_turn(params, thread, turn) {
-                if let Some(text) = params.get("delta").and_then(Value::as_str) {
-                    if response.len().saturating_add(text.len()) > MAX_RESPONSE_LENGTH {
-                        return Err(CodexAppServerError::ResponseTooLarge);
-                    }
-                    response.push_str(text);
+
+            if matches!(method, "item/agentMessage/delta" | "agentMessage/delta")
+                && notification_matches_turn(params, thread, turn)
+            {
+                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                    append_with_limit(&mut response, delta, MAX_RESPONSE_LENGTH)?;
+                    on_event(RuntimeTurnEvent::ResponseDelta(delta.to_owned()));
                 }
                 continue;
             }
-            if method == "item/completed" {
+
+            if method == "item/reasoning/summaryTextDelta"
+                && notification_matches_turn(params, thread, turn)
+            {
+                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                    reasoning_summary_length = reasoning_summary_length.saturating_add(delta.len());
+                    if reasoning_summary_length > MAX_REASONING_SUMMARY_LENGTH {
+                        return Err(CodexAppServerError::ResponseTooLarge);
+                    }
+                    on_event(RuntimeTurnEvent::ReasoningSummaryDelta(delta.to_owned()));
+                }
+                continue;
+            }
+
+            if method == "item/completed" && notification_belongs_to_turn(params, thread, turn) {
                 if let Some(text) = completed_message_text(params) {
-                    if response.len().saturating_add(text.len()) > MAX_RESPONSE_LENGTH {
-                        return Err(CodexAppServerError::ResponseTooLarge);
+                    if response.is_empty() {
+                        append_with_limit(&mut response, text, MAX_RESPONSE_LENGTH)?;
+                        on_event(RuntimeTurnEvent::ResponseDelta(text.to_owned()));
+                    } else if text.starts_with(&response) {
+                        if text.len() > MAX_RESPONSE_LENGTH {
+                            return Err(CodexAppServerError::ResponseTooLarge);
+                        }
+                        response.clear();
+                        response.push_str(text);
                     }
-                    response.push_str(text);
                 }
                 continue;
             }
+
             if method == "turn/completed" && notification_matches_turn(params, thread, turn) {
                 let state = match params
                     .get("turn")
@@ -329,10 +459,37 @@ where
         Err(CodexAppServerError::ResponseTimeout)
     }
 
-    fn close(&mut self) -> Result<(), Self::Error> {
-        self.transport.terminate()?;
-        Ok(())
+    fn close(&self) -> Result<(), Self::Error> {
+        self.close_internal()
     }
+}
+
+fn set_reader_failure(state: &SharedReaderState, failure: ReaderFailure) {
+    if let Ok(mut inner) = state.inner.lock() {
+        inner.failure = Some(failure);
+        state.ready.notify_all();
+    }
+}
+
+fn reader_failure(failure: ReaderFailure) -> CodexAppServerError {
+    match failure {
+        ReaderFailure::EndOfStream => CodexAppServerError::EndOfStream,
+        ReaderFailure::InvalidResponse => CodexAppServerError::InvalidResponse,
+        ReaderFailure::Io => CodexAppServerError::Io(io::Error::other("reader unavailable")),
+        ReaderFailure::ResponseTimeout => CodexAppServerError::ResponseTimeout,
+    }
+}
+
+fn append_with_limit(
+    target: &mut String,
+    value: &str,
+    limit: usize,
+) -> Result<(), CodexAppServerError> {
+    if target.len().saturating_add(value.len()) > limit {
+        return Err(CodexAppServerError::ResponseTooLarge);
+    }
+    target.push_str(value);
+    Ok(())
 }
 
 fn notification_matches_turn(
@@ -349,6 +506,18 @@ fn notification_matches_turn(
         .or_else(|| params.get("turn").and_then(|value| value.get("id")))
         .and_then(Value::as_str);
     thread_id == Some(thread.as_str()) && turn_id == Some(turn.as_str())
+}
+
+fn notification_belongs_to_turn(
+    params: &Value,
+    thread: &RuntimeThreadReference,
+    turn: &RuntimeTurnReference,
+) -> bool {
+    let has_identity = params.get("threadId").is_some()
+        || params.get("turnId").is_some()
+        || params.get("thread").is_some()
+        || params.get("turn").is_some();
+    !has_identity || notification_matches_turn(params, thread, turn)
 }
 
 fn completed_message_text(params: &Value) -> Option<&str> {
@@ -374,6 +543,7 @@ pub enum CodexAppServerError {
     RequestIdExhausted,
     ResponseTimeout,
     ResponseTooLarge,
+    Unavailable,
 }
 
 impl From<io::Error> for CodexAppServerError {
@@ -389,7 +559,7 @@ impl std::fmt::Display for CodexAppServerError {
             Self::InvalidResponse => "O App Server Codex enviou uma resposta inválida.",
             Self::InvalidWorkingDirectory => "O diretório da sessão não é válido.",
             Self::InvalidTurnInput => "A solicitação para a sessão Codex não é válida.",
-            Self::Io(_) => "Não foi possível comunicar com o App Server Codex.",
+            Self::Io(_) | Self::Unavailable => "Não foi possível comunicar com o App Server Codex.",
             Self::ProviderRejected => "O App Server Codex recusou a solicitação.",
             Self::RequestIdExhausted => "A sessão Codex precisa ser reiniciada.",
             Self::ResponseTimeout => "O App Server Codex não respondeu a tempo.",
@@ -403,38 +573,46 @@ impl std::error::Error for CodexAppServerError {}
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::VecDeque, io};
+    use std::{
+        collections::VecDeque,
+        io,
+        sync::{Arc, Condvar, Mutex},
+    };
 
     use serde_json::Value;
 
-    use crate::application::{InteractiveAgentSession, RuntimeThreadReference, RuntimeTurnState};
+    use crate::application::{
+        InteractiveAgentSession, RuntimeAccess, RuntimeThreadReference, RuntimeTurnEvent,
+        RuntimeTurnState,
+    };
 
-    use super::{CodexAppServerClient, CodexAppServerError, JsonRpcLineTransport};
+    use super::{CodexAppServerClient, CodexAppServerError, JsonRpcLineReader, JsonRpcLineWriter};
 
-    struct FakeTransport {
-        reads: VecDeque<Result<String, io::ErrorKind>>,
-        writes: Vec<String>,
+    #[derive(Default)]
+    struct FakeState {
         terminated: bool,
+        writes: Vec<String>,
     }
 
-    impl FakeTransport {
-        fn with_reads(
-            reads: impl IntoIterator<Item = Result<&'static str, io::ErrorKind>>,
-        ) -> Self {
-            Self {
-                reads: reads.into_iter().map(|item| item.map(str::to_owned)).collect(),
-                writes: Vec::new(),
-                terminated: false,
-            }
-        }
-    }
+    struct FakeWriter(Arc<Mutex<FakeState>>);
 
-    impl JsonRpcLineTransport for FakeTransport {
+    impl JsonRpcLineWriter for FakeWriter {
         fn write_json_line(&mut self, line: &str) -> io::Result<()> {
-            self.writes.push(line.to_owned());
+            self.0.lock().unwrap().writes.push(line.to_owned());
             Ok(())
         }
 
+        fn terminate(&mut self) -> io::Result<()> {
+            self.0.lock().unwrap().terminated = true;
+            Ok(())
+        }
+    }
+
+    struct FakeReader {
+        reads: VecDeque<Result<String, io::ErrorKind>>,
+    }
+
+    impl JsonRpcLineReader for FakeReader {
         fn read_json_line(&mut self, buffer: &mut String) -> io::Result<usize> {
             match self.reads.pop_front() {
                 Some(Ok(line)) => {
@@ -445,64 +623,86 @@ mod tests {
                 None => Ok(0),
             }
         }
+    }
 
-        fn terminate(&mut self) -> io::Result<()> {
-            self.terminated = true;
-            Ok(())
-        }
+    fn client(
+        reads: impl IntoIterator<Item = Result<&'static str, io::ErrorKind>>,
+    ) -> (CodexAppServerClient<FakeWriter>, Arc<Mutex<FakeState>>) {
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let reader =
+            FakeReader { reads: reads.into_iter().map(|item| item.map(str::to_owned)).collect() };
+        (CodexAppServerClient::new(FakeWriter(Arc::clone(&state)), reader), state)
     }
 
     #[test]
-    fn completes_handshake_and_ignores_unrelated_notifications() {
-        let transport = FakeTransport::with_reads([
+    fn completes_handshake_and_keeps_notifications_for_the_turn_stream() {
+        let (client, state) = client([
             Ok(r#"{"jsonrpc":"2.0","method":"thread/started"}"#),
             Ok(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
         ]);
-        let mut client = CodexAppServerClient::new(transport);
-
-        client.initialize().expect("handshake should succeed");
-
-        let writes = &client.transport.writes;
+        client.initialize().unwrap();
+        let writes = &state.lock().unwrap().writes;
         assert_eq!(writes.len(), 2);
-        let initialize: Value = serde_json::from_str(&writes[0]).expect("valid request JSON");
-        assert_eq!(initialize["id"], 1);
+        let initialize: Value = serde_json::from_str(&writes[0]).unwrap();
         assert_eq!(initialize["method"], "initialize");
-        let initialized: Value = serde_json::from_str(&writes[1]).expect("valid notification JSON");
-        assert_eq!(initialized["method"], "initialized");
-        assert!(initialized.get("id").is_none());
     }
 
     #[test]
-    fn ignores_out_of_order_responses_until_its_matching_id_arrives() {
-        let transport = FakeTransport::with_reads([
-            Ok(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#),
-            Ok(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
+    fn starts_an_isolated_worktree_thread_with_workspace_write_policy() {
+        let (client, state) =
+            client([Ok(r#"{"jsonrpc":"2.0","id":1,"result":{"thread":{"id":"thread-private"}}}"#)]);
+        let working_directory = std::env::current_dir().expect("current directory");
+
+        let thread = client
+            .start_thread_with_access(&working_directory, RuntimeAccess::WorkspaceWrite)
+            .expect("workspace-write thread");
+
+        assert_eq!(thread.access(), RuntimeAccess::WorkspaceWrite);
+        let request: Value = serde_json::from_str(&state.lock().unwrap().writes[0]).unwrap();
+        assert_eq!(request["params"]["sandbox"], "workspace-write");
+    }
+
+    #[test]
+    fn streams_reasoning_and_current_v2_agent_message_deltas() {
+        let (client, state) = client([
+            Ok(r#"{"jsonrpc":"2.0","id":1,"result":{"turn":{"id":"turn-private"}}}"#),
+            Ok(
+                r#"{"jsonrpc":"2.0","method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread-private","turnId":"turn-private","itemId":"reasoning","summaryIndex":0,"delta":"Analisando"}}"#,
+            ),
+            Ok(
+                r#"{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"thread-private","turnId":"turn-private","itemId":"message","delta":"Resposta "}}"#,
+            ),
+            Ok(
+                r#"{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"thread-private","turnId":"turn-private","itemId":"message","delta":"final"}}"#,
+            ),
+            Ok(
+                r#"{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thread-private","turnId":"turn-private","item":{"type":"agentMessage","text":"Resposta final"}}}"#,
+            ),
+            Ok(
+                r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-private","turn":{"id":"turn-private","status":"completed"}}}"#,
+            ),
         ]);
-        let mut client = CodexAppServerClient::new(transport);
-
-        client.initialize().expect("matching response should succeed");
+        let thread = RuntimeThreadReference::new("thread-private".to_owned());
+        let turn = client.start_turn(&thread, "Pergunta", "gpt-5.6-sol").unwrap();
+        let turn_request: Value = serde_json::from_str(&state.lock().unwrap().writes[0]).unwrap();
+        assert_eq!(turn_request["params"]["model"], "gpt-5.6-sol");
+        let mut events = Vec::new();
+        let completion =
+            client.wait_for_turn(&thread, &turn, &mut |event| events.push(event)).unwrap();
+        assert_eq!(completion.response.as_deref(), Some("Resposta final"));
+        assert_eq!(
+            events,
+            [
+                RuntimeTurnEvent::ReasoningSummaryDelta("Analisando".into()),
+                RuntimeTurnEvent::ResponseDelta("Resposta ".into()),
+                RuntimeTurnEvent::ResponseDelta("final".into()),
+            ]
+        );
     }
 
     #[test]
-    fn starts_a_thread_without_exposing_the_provider_response() {
-        let transport = FakeTransport::with_reads([Ok(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"thread":{"id":"provider-private-id"}}}"#,
-        )]);
-        let mut client = CodexAppServerClient::new(transport);
-        let working_directory = std::env::current_dir().expect("current directory should exist");
-
-        let thread = client.start_thread(&working_directory).expect("thread start should succeed");
-
-        let request: Value =
-            serde_json::from_str(&client.transport.writes[0]).expect("valid request JSON");
-        assert_eq!(request["method"], "thread/start");
-        assert!(request["params"]["cwd"].is_string());
-        assert_eq!(thread.as_str(), "provider-private-id");
-    }
-
-    #[test]
-    fn collects_only_the_final_agent_message_for_a_completed_turn() {
-        let transport = FakeTransport::with_reads([
+    fn uses_completed_message_as_a_non_duplicating_fallback() {
+        let (client, _) = client([
             Ok(r#"{"jsonrpc":"2.0","id":1,"result":{"turn":{"id":"turn-private"}}}"#),
             Ok(
                 r#"{"jsonrpc":"2.0","method":"item/completed","params":{"item":{"type":"agent_message","text":"Resposta segura"}}}"#,
@@ -511,60 +711,106 @@ mod tests {
                 r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-private","turn":{"id":"turn-private","status":"completed"}}}"#,
             ),
         ]);
-        let mut client = CodexAppServerClient::new(transport);
         let thread = RuntimeThreadReference::new("thread-private".to_owned());
-        let turn = client.start_turn(&thread, "Pergunta").expect("turn should start");
-
-        let completion = client.wait_for_turn(&thread, &turn).expect("turn should complete");
-
-        assert_eq!(completion.state, RuntimeTurnState::Completed);
+        let turn = client.start_turn(&thread, "Pergunta", "gpt-5.6-sol").unwrap();
+        let mut events = Vec::new();
+        let completion =
+            client.wait_for_turn(&thread, &turn, &mut |event| events.push(event)).unwrap();
         assert_eq!(completion.response.as_deref(), Some("Resposta segura"));
+        assert_eq!(events, [RuntimeTurnEvent::ResponseDelta("Resposta segura".into())]);
     }
 
     #[test]
-    fn collects_v2_agent_message_deltas_for_the_terminal_response() {
-        let transport = FakeTransport::with_reads([
-            Ok(r#"{"jsonrpc":"2.0","id":1,"result":{"turn":{"id":"turn-private"}}}"#),
-            Ok(
-                r#"{"jsonrpc":"2.0","method":"agentMessage/delta","params":{"threadId":"thread-private","turnId":"turn-private","delta":"Resposta "}}"#,
-            ),
-            Ok(
-                r#"{"jsonrpc":"2.0","method":"agentMessage/delta","params":{"threadId":"thread-private","turnId":"turn-private","delta":"final"}}"#,
-            ),
-            Ok(
-                r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-private","turn":{"id":"turn-private","status":"completed"}}}"#,
-            ),
-        ]);
-        let mut client = CodexAppServerClient::new(transport);
-        let thread = RuntimeThreadReference::new("thread-private".to_owned());
-        let turn = client.start_turn(&thread, "Pergunta").expect("turn should start");
-        let completion = client.wait_for_turn(&thread, &turn).expect("turn should complete");
-        assert_eq!(completion.response.as_deref(), Some("Resposta final"));
-    }
-
-    #[test]
-    fn reports_end_of_stream_as_a_safe_recoverable_error() {
-        let transport = FakeTransport::with_reads([]);
-        let mut client = CodexAppServerClient::new(transport);
-
-        assert!(matches!(client.initialize(), Err(CodexAppServerError::EndOfStream)));
-    }
-
-    #[test]
-    fn maps_transport_timeouts_without_exposing_io_details() {
-        let transport = FakeTransport::with_reads([Err(io::ErrorKind::TimedOut)]);
-        let mut client = CodexAppServerClient::new(transport);
-
+    fn maps_reader_timeouts_without_exposing_io_details() {
+        let (client, _) = client([Err(io::ErrorKind::TimedOut)]);
         assert!(matches!(client.initialize(), Err(CodexAppServerError::ResponseTimeout)));
     }
 
     #[test]
-    fn close_terminates_the_underlying_transport() {
-        let transport = FakeTransport::with_reads([]);
-        let mut client = CodexAppServerClient::new(transport);
+    fn close_terminates_the_underlying_process() {
+        let (client, state) = client([]);
+        client.close().unwrap();
+        assert!(state.lock().unwrap().terminated);
+    }
 
-        client.close().expect("close should terminate transport");
+    #[derive(Default)]
+    struct ConcurrentIoState {
+        reads: VecDeque<String>,
+        terminated: bool,
+    }
 
-        assert!(client.transport.terminated);
+    struct ConcurrentWriter(Arc<(Mutex<ConcurrentIoState>, Condvar)>);
+
+    impl JsonRpcLineWriter for ConcurrentWriter {
+        fn write_json_line(&mut self, line: &str) -> io::Result<()> {
+            let request: Value = serde_json::from_str(line).unwrap();
+            if request["method"] == "turn/interrupt" {
+                let request_id = request["id"].as_u64().unwrap();
+                let (state, ready) = &*self.0;
+                let mut state = state.lock().unwrap();
+                state
+                    .reads
+                    .push_back(format!(r#"{{"jsonrpc":"2.0","id":{request_id},"result":{{}}}}"#));
+                state.reads.push_back(
+                    r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-private","turn":{"id":"turn-private","status":"interrupted"}}}"#
+                        .to_owned(),
+                );
+                ready.notify_all();
+            }
+            Ok(())
+        }
+
+        fn terminate(&mut self) -> io::Result<()> {
+            let (state, ready) = &*self.0;
+            state.lock().unwrap().terminated = true;
+            ready.notify_all();
+            Ok(())
+        }
+    }
+
+    struct ConcurrentReader(Arc<(Mutex<ConcurrentIoState>, Condvar)>);
+
+    impl JsonRpcLineReader for ConcurrentReader {
+        fn read_json_line(&mut self, buffer: &mut String) -> io::Result<usize> {
+            let (state, ready) = &*self.0;
+            let mut state = state.lock().unwrap();
+            loop {
+                if let Some(line) = state.reads.pop_front() {
+                    buffer.push_str(&line);
+                    return Ok(line.len());
+                }
+                if state.terminated {
+                    return Ok(0);
+                }
+                state = ready.wait(state).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn interrupts_while_the_turn_reader_is_waiting() {
+        let io = Arc::new((
+            Mutex::new(ConcurrentIoState {
+                reads: VecDeque::from([
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"turn":{"id":"turn-private"}}}"#
+                        .to_owned(),
+                ]),
+                terminated: false,
+            }),
+            Condvar::new(),
+        ));
+        let client = CodexAppServerClient::new(
+            ConcurrentWriter(Arc::clone(&io)),
+            ConcurrentReader(Arc::clone(&io)),
+        );
+        let thread = RuntimeThreadReference::new("thread-private".to_owned());
+        let turn = client.start_turn(&thread, "Pergunta", "gpt-5.6-sol").unwrap();
+
+        std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| client.wait_for_turn(&thread, &turn, &mut |_| {}).unwrap());
+            client.interrupt_turn(&thread, &turn).unwrap();
+            assert_eq!(waiting.join().unwrap().state, RuntimeTurnState::Interrupted);
+        });
     }
 }

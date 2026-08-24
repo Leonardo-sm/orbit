@@ -24,4 +24,18 @@ describe('Select', () => {
     await user.click(screen.getByRole('option', { name: 'Orbit' }));
     expect(onValueChange).toHaveBeenCalledWith('orbit');
   });
+
+  it('can be disabled while a related operation is pending', () => {
+    render(
+      <Select
+        aria-label="Modelo"
+        disabled
+        onValueChange={() => undefined}
+        options={[{ label: 'Sol', value: 'sol' }]}
+        value="sol"
+      />,
+    );
+
+    expect(screen.getByRole('combobox', { name: 'Modelo' })).toBeDisabled();
+  });
 });

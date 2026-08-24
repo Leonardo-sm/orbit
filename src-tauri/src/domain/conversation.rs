@@ -18,6 +18,7 @@ pub struct Conversation {
     id: LocalId,
     scope: ConversationScope,
     title: String,
+    model_id: String,
     created_at_epoch_millis: i64,
     updated_at_epoch_millis: i64,
 }
@@ -26,12 +27,14 @@ impl Conversation {
     pub fn create(
         id: LocalId,
         title: impl Into<String>,
+        model_id: impl Into<String>,
         now: i64,
     ) -> Result<Self, ConversationDomainError> {
         Ok(Self {
             id,
             scope: ConversationScope::Free,
             title: validate_title(title.into())?,
+            model_id: validate_model_id(model_id.into())?,
             created_at_epoch_millis: now,
             updated_at_epoch_millis: now,
         })
@@ -42,10 +45,11 @@ impl Conversation {
         id: LocalId,
         scope: ConversationScope,
         title: String,
+        model_id: String,
         created_at_epoch_millis: i64,
         updated_at_epoch_millis: i64,
     ) -> Self {
-        Self { id, scope, title, created_at_epoch_millis, updated_at_epoch_millis }
+        Self { id, scope, title, model_id, created_at_epoch_millis, updated_at_epoch_millis }
     }
 
     pub fn rename(
@@ -57,6 +61,21 @@ impl Conversation {
             id: self.id.clone(),
             scope: self.scope,
             title: validate_title(title.into())?,
+            model_id: self.model_id.clone(),
+            created_at_epoch_millis: self.created_at_epoch_millis,
+            updated_at_epoch_millis: now,
+        })
+    }
+    pub fn select_model(
+        &self,
+        model_id: impl Into<String>,
+        now: i64,
+    ) -> Result<Self, ConversationDomainError> {
+        Ok(Self {
+            id: self.id.clone(),
+            scope: self.scope,
+            title: self.title.clone(),
+            model_id: validate_model_id(model_id.into())?,
             created_at_epoch_millis: self.created_at_epoch_millis,
             updated_at_epoch_millis: now,
         })
@@ -73,6 +92,10 @@ impl Conversation {
     #[must_use]
     pub fn title(&self) -> &str {
         &self.title
+    }
+    #[must_use]
+    pub fn model_id(&self) -> &str {
+        &self.model_id
     }
     #[must_use]
     pub const fn created_at_epoch_millis(&self) -> i64 {
@@ -170,12 +193,22 @@ fn validate_content(value: String) -> Result<String, ConversationDomainError> {
     Ok(value.to_owned())
 }
 
+fn validate_model_id(value: String) -> Result<String, ConversationDomainError> {
+    match value.trim() {
+        "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.2" => {
+            Ok(value.trim().to_owned())
+        }
+        _ => Err(ConversationDomainError::InvalidModel),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationDomainError {
     InvalidTitle,
     InvalidContent,
     InvalidSequence,
     InvalidIdentifier,
+    InvalidModel,
 }
 
 impl From<WorkspaceDomainError> for ConversationDomainError {

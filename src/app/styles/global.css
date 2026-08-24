@@ -45,6 +45,9 @@
   --orbit-color-success: oklch(0.76 0.15 150);
   --orbit-color-warning: oklch(0.82 0.15 80);
   --orbit-color-danger: oklch(0.67 0.2 25);
+  --orbit-color-macos-close: #ff5f57;
+  --orbit-color-macos-minimize: #febc2e;
+  --orbit-color-macos-maximize: #28c840;
   --orbit-color-sidebar: oklch(0.135 0.027 285);
   --orbit-color-sidebar-raised: oklch(0.2 0.043 282);
   --orbit-color-sidebar-hover: oklch(0.23 0.045 280);
@@ -95,13 +98,28 @@
   --orbit-color-orbit-glow: color-mix(in oklab, var(--orbit-color-accent) 15%, transparent);
 }
 
+.orbit-titlebar,
+.orbit-context-sidebar {
+  --orbit-color-workspace-raised: var(--orbit-color-sidebar-raised);
+  --orbit-color-workspace-subtle: var(--orbit-color-sidebar-hover);
+  --orbit-color-workspace-border: var(--orbit-color-sidebar-border);
+  --orbit-color-workspace-text: var(--orbit-color-sidebar-text);
+  --orbit-color-workspace-muted: var(--orbit-color-sidebar-muted);
+}
+
 * {
   box-sizing: border-box;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
 body {
   min-width: 320px;
-  min-height: 100vh;
   margin: 0;
   background: var(--orbit-color-canvas);
 }
@@ -111,10 +129,6 @@ input,
 textarea,
 select {
   font: inherit;
-}
-
-#root {
-  min-height: 100vh;
 }
 
 @media (prefers-reduced-motion: reduce) {

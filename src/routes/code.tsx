@@ -1,10 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 
 import { orbitClient } from '@/app/orbit-client';
-import { CodeEnvironmentWorkspace } from '@/features/code-environment/code-environment';
+import { CodePage } from '@/pages/code/code-page';
 
-export const Route = createFileRoute('/code')({ component: CodePage });
+export const Route = createFileRoute('/code')({ component: CodeRoutePage });
 
-function CodePage() {
-  return <CodeEnvironmentWorkspace client={orbitClient} />;
+function CodeRoutePage() {
+  return <CodePage client={orbitClient} />;
 }

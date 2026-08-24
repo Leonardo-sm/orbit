@@ -5,19 +5,22 @@ import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
 import { cn } from '@/shared/lib/cn';
+import { Select } from '@/shared/ui/select/select';
 
+import { codexModelOptions } from '../../codex-model-options';
 import {
   composer,
   composerAction,
   composerFooter,
   composerHint,
+  composerModelSelect,
   composerTextarea,
 } from '../../free-chat.styles';
 
-const composerSchema = z.object({ content: z.string().trim().min(1, 'Escreva uma mensagem.') });
+const composerSchema = z.object({ content: z.string().trim().min(1) });
 type ComposerValues = z.infer<typeof composerSchema>;
 
-const composerResolver: Resolver<ComposerValues> = async (values) => {
+const composerResolver: Resolver<ComposerValues> = (values) => {
   const result = composerSchema.safeParse(values);
   return result.success
     ? { values: result.data, errors: {} }
@@ -26,7 +29,7 @@ const composerResolver: Resolver<ComposerValues> = async (values) => {
         errors: {
           content: {
             type: 'validate',
-            message: result.error.issues[0]?.message ?? 'Escreva uma mensagem.',
+            message: result.error.issues[0]?.code ?? 'validation',
           },
         },
       };
@@ -36,6 +39,8 @@ type ChatComposerProps = {
   compact?: boolean;
   initialDraft?: string;
   isSending: boolean;
+  modelId: string;
+  onModelChange: (modelId: string) => void;
   onInterrupt: () => Promise<void>;
   onSend: (content: string) => Promise<void>;
 };
@@ -44,6 +49,8 @@ export function ChatComposer({
   compact = false,
   initialDraft = '',
   isSending,
+  modelId,
+  onModelChange,
   onInterrupt,
   onSend,
 }: ChatComposerProps) {
@@ -86,7 +93,17 @@ export function ChatComposer({
         rows={compact ? 2 : 3}
       />
       <div className={composerFooter}>
-        <span className={composerHint}>{t('chat.hint')}</span>
+        <div className="flex min-w-0 items-center gap-3">
+          <span className={composerHint}>{t('chat.hint')}</span>
+          <Select
+            aria-label={t('chat.modelLabel')}
+            className={composerModelSelect}
+            disabled={isSending}
+            onValueChange={onModelChange}
+            options={codexModelOptions}
+            value={modelId}
+          />
+        </div>
         {isSending ? (
           <button
             aria-label={t('chat.interrupt')}

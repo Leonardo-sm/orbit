@@ -18,7 +18,6 @@ mod workspace_store;
 pub use code_environment_store::{CodeEnvironmentStoreError, SqliteCodeEnvironmentStore};
 pub use codex_app_server::{
     CodexAppServerClient, CodexAppServerError, CodexAppServerGateway, CodexAppServerProcess,
-    JsonRpcLineTransport,
 };
 pub use codex_runtime::CodexRuntime;
 pub use codex_session_store::{CodexSessionStoreError, SqliteCodexSessionStore};

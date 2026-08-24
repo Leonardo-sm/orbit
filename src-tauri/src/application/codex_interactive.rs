@@ -18,7 +18,7 @@ impl CodexInteractiveService {
     }
 
     pub fn verify_app_server(&self) -> Result<(), CodexAppServerError> {
-        let mut session = self.gateway.start()?;
+        let session = self.gateway.start()?;
         session.initialize()?;
         session.close()
     }

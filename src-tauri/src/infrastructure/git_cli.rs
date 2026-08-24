@@ -36,6 +36,14 @@ impl GitCli {
         })
     }
 
+    pub fn branch_is_valid(&self, root: &Path, branch: &str) -> Result<bool, GitCliError> {
+        let status = Command::new("git")
+            .current_dir(root)
+            .args(["check-ref-format", "--branch", branch])
+            .status()
+            .map_err(GitCliError::Io)?;
+        Ok(status.success())
+    }
     pub fn branch_exists(&self, root: &Path, branch: &str) -> Result<bool, GitCliError> {
         let status = Command::new("git")
             .current_dir(root)

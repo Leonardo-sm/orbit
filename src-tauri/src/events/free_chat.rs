@@ -1,7 +1,7 @@
 use serde::Serialize;
 
-/// Stable lifecycle event for a free conversation. It never contains runtime
-/// IDs, process output, paths, approval payloads, or message content.
+/// Stable, normalized event for a free conversation. It never contains runtime
+/// IDs, process output, paths, approval payloads, or raw reasoning.
 pub const FREE_CHAT_EVENT: &str = "orbit://free-chat-event";
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -9,6 +9,8 @@ pub const FREE_CHAT_EVENT: &str = "orbit://free-chat-event";
 pub enum FreeChatEventKind {
     Started,
     Responding,
+    ReasoningDelta,
+    AnswerDelta,
     Completed,
     Interrupted,
     Failed,
@@ -19,5 +21,7 @@ pub enum FreeChatEventKind {
 pub struct FreeChatEvent {
     pub conversation_id: String,
     pub kind: FreeChatEventKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta: Option<String>,
     pub occurred_at_epoch_millis: i64,
 }

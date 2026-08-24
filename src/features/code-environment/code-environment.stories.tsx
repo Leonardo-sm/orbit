@@ -18,7 +18,13 @@ export const Ready: Story = {
       confirmWorktreePreview: () => Promise.resolve(undefined),
       getCodeEnvironment: () => Promise.resolve(undefined),
       getCodeRepository: () =>
-        Promise.resolve({ id: 'repository-1', name: 'orbit', branch: 'main', state: 'clean' }),
+        Promise.resolve({
+          id: 'repository-1',
+          projectId: 'project-1',
+          name: 'orbit',
+          branch: 'main',
+          state: 'clean',
+        }),
       listInitiatives: () =>
         Promise.resolve([
           {

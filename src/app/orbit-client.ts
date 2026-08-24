@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 
 export type ContractVersion = 'v1';
 
@@ -101,6 +101,47 @@ export interface CodeRepository {
   branch: string;
   state: 'clean' | 'dirty' | 'missing';
 }
+export interface CodeWork {
+  id: string;
+  title: string;
+  objective: string;
+  workType: 'feature' | 'bug' | 'refactor' | 'chore';
+  status: 'active' | 'completed' | 'archived';
+  projectIds: string[];
+  updatedAtEpochMillis: number;
+}
+export interface CodeWorktree {
+  id: string;
+  projectId: string;
+  title: string;
+  branch: string;
+  state: 'clean' | 'dirty' | 'missing';
+}
+export interface ProjectWorktreePreview {
+  id: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  branch: string;
+  expiresAtEpochMillis: number;
+}
+export interface RepositoryImportPreview {
+  id: string;
+  name: string;
+  branch: string;
+  state: 'clean' | 'dirty' | 'missing';
+  alreadyImported: boolean;
+  expiresAtEpochMillis: number;
+}
+export interface RepositoryConversation {
+  id: string;
+  scope: 'repository' | 'worktree' | 'work';
+  targetId: string;
+  title: string;
+  modelId: string;
+  createdAtEpochMillis: number;
+  updatedAtEpochMillis: number;
+}
 export interface CodeEnvironment {
   id: string;
   initiativeId: string;
@@ -133,8 +174,14 @@ export interface FreeConversation {
   id: string;
   scope: 'free';
   title: string;
+  modelId: string;
   createdAtEpochMillis: number;
   updatedAtEpochMillis: number;
+}
+export interface DeleteFreeConversationPreview {
+  id: string;
+  title: string;
+  messageCount: number;
 }
 export interface FreeConversationMessage {
   id: string;
@@ -149,6 +196,19 @@ export interface FreeChatTurn {
   assistantMessage?: FreeConversationMessage;
   status: 'completed' | 'interrupted';
 }
+export interface FreeChatStreamEvent {
+  conversationId: string;
+  kind:
+    | 'started'
+    | 'responding'
+    | 'reasoning_delta'
+    | 'answer_delta'
+    | 'completed'
+    | 'interrupted'
+    | 'failed';
+  delta?: string;
+  occurredAtEpochMillis: number;
+}
 
 export class OrbitClientError extends Error {
   readonly code: string;
@@ -162,7 +222,11 @@ export class OrbitClientError extends Error {
   }
 }
 
-export function createOrbitClient(invokeCommand: InvokeCommand) {
+export function createOrbitClient(
+  invokeCommand: InvokeCommand,
+  createFreeChatChannel: () => Pick<Channel<FreeChatStreamEvent>, 'onmessage'> = () =>
+    new Channel<FreeChatStreamEvent>(),
+) {
   return {
     async getSystemStatus(): Promise<SystemStatus> {
       try {
@@ -273,6 +337,148 @@ export function createOrbitClient(invokeCommand: InvokeCommand) {
     }): Promise<CodeRepository> {
       return invokeData<CodeRepository>(invokeCommand, 'connect_code_repository', { input });
     },
+    async previewRepositoryImport(): Promise<RepositoryImportPreview | undefined> {
+      return invokeData<RepositoryImportPreview | undefined>(
+        invokeCommand,
+        'preview_repository_import',
+      );
+    },
+    async confirmRepositoryImport(input: { previewId: string }): Promise<CodeRepository> {
+      return invokeData<CodeRepository>(invokeCommand, 'confirm_repository_import', { input });
+    },
+    async listCodeRepositories(): Promise<CodeRepository[]> {
+      return invokeData<CodeRepository[]>(invokeCommand, 'list_code_repositories');
+    },
+    async listCodeWork(): Promise<CodeWork[]> {
+      return invokeData<CodeWork[]>(invokeCommand, 'list_code_work');
+    },
+    async createCodeWork(input: {
+      title: string;
+      objective: string;
+      workType: CodeWork['workType'];
+      projectIds: string[];
+    }): Promise<CodeWork> {
+      return invokeData<CodeWork>(invokeCommand, 'create_code_work', { input });
+    },
+    async openWorkConversation(input: {
+      workId: string;
+      modelId: string;
+    }): Promise<RepositoryConversation> {
+      return invokeData<RepositoryConversation>(invokeCommand, 'open_work_conversation', { input });
+    },
+    async listWorkConversationMessages(conversationId: string): Promise<FreeConversationMessage[]> {
+      return invokeData<FreeConversationMessage[]>(
+        invokeCommand,
+        'list_work_conversation_messages',
+        { conversationId },
+      );
+    },
+    async sendWorkChatMessage(
+      input: { conversationId: string; content: string },
+      onEvent: (event: FreeChatStreamEvent) => void,
+    ): Promise<FreeChatTurn> {
+      const eventChannel = createFreeChatChannel();
+      eventChannel.onmessage = onEvent;
+      return invokeData<FreeChatTurn>(invokeCommand, 'send_work_chat_message', {
+        input,
+        onEvent: eventChannel,
+      });
+    },
+    async interruptWorkChat(conversationId: string): Promise<'interrupt_requested'> {
+      const result = await invokeData<{ status: 'interrupt_requested' }>(
+        invokeCommand,
+        'interrupt_work_chat',
+        { conversationId },
+      );
+      return result.status;
+    },
+    async listProjectWorktrees(projectId: string): Promise<CodeWorktree[]> {
+      return invokeData<CodeWorktree[]>(invokeCommand, 'list_project_worktrees', { projectId });
+    },
+    async previewProjectWorktree(input: {
+      projectId: string;
+      title: string;
+      branch: string;
+    }): Promise<ProjectWorktreePreview> {
+      return invokeData<ProjectWorktreePreview>(invokeCommand, 'preview_project_worktree', {
+        input,
+      });
+    },
+    async confirmProjectWorktree(input: { previewId: string }): Promise<CodeWorktree> {
+      return invokeData<CodeWorktree>(invokeCommand, 'confirm_project_worktree', { input });
+    },
+    async openRepositoryConversation(input: {
+      repositoryId: string;
+      modelId: string;
+    }): Promise<RepositoryConversation> {
+      return invokeData<RepositoryConversation>(invokeCommand, 'open_repository_conversation', {
+        input,
+      });
+    },
+    async listRepositoryConversationMessages(
+      conversationId: string,
+    ): Promise<FreeConversationMessage[]> {
+      return invokeData<FreeConversationMessage[]>(
+        invokeCommand,
+        'list_repository_conversation_messages',
+        { conversationId },
+      );
+    },
+    async sendRepositoryChatMessage(
+      input: { conversationId: string; content: string },
+      onEvent: (event: FreeChatStreamEvent) => void,
+    ): Promise<FreeChatTurn> {
+      const eventChannel = createFreeChatChannel();
+      eventChannel.onmessage = onEvent;
+      return invokeData<FreeChatTurn>(invokeCommand, 'send_repository_chat_message', {
+        input,
+        onEvent: eventChannel,
+      });
+    },
+    async interruptRepositoryChat(conversationId: string): Promise<'interrupt_requested'> {
+      const result = await invokeData<{ status: 'interrupt_requested' }>(
+        invokeCommand,
+        'interrupt_repository_chat',
+        { conversationId },
+      );
+      return result.status;
+    },
+    async openWorktreeConversation(input: {
+      environmentId: string;
+      modelId: string;
+    }): Promise<RepositoryConversation> {
+      return invokeData<RepositoryConversation>(invokeCommand, 'open_worktree_conversation', {
+        input,
+      });
+    },
+    async listWorktreeConversationMessages(
+      conversationId: string,
+    ): Promise<FreeConversationMessage[]> {
+      return invokeData<FreeConversationMessage[]>(
+        invokeCommand,
+        'list_worktree_conversation_messages',
+        { conversationId },
+      );
+    },
+    async sendWorktreeChatMessage(
+      input: { conversationId: string; content: string },
+      onEvent: (event: FreeChatStreamEvent) => void,
+    ): Promise<FreeChatTurn> {
+      const eventChannel = createFreeChatChannel();
+      eventChannel.onmessage = onEvent;
+      return invokeData<FreeChatTurn>(invokeCommand, 'send_worktree_chat_message', {
+        input,
+        onEvent: eventChannel,
+      });
+    },
+    async interruptWorktreeChat(conversationId: string): Promise<'interrupt_requested'> {
+      const result = await invokeData<{ status: 'interrupt_requested' }>(
+        invokeCommand,
+        'interrupt_worktree_chat',
+        { conversationId },
+      );
+      return result.status;
+    },
     async getCodeRepository(projectId: string): Promise<CodeRepository | undefined> {
       return invokeData<CodeRepository | undefined>(invokeCommand, 'get_code_repository', {
         projectId,
@@ -319,9 +525,12 @@ export function createOrbitClient(invokeCommand: InvokeCommand) {
     async cancelCodexSession(initiativeId: string): Promise<CodexSession> {
       return invokeData<CodexSession>(invokeCommand, 'cancel_codex_session', { initiativeId });
     },
-    async createFreeConversation(title: string): Promise<FreeConversation> {
+    async createFreeConversation(input: {
+      title: string;
+      modelId: string;
+    }): Promise<FreeConversation> {
       return invokeData<FreeConversation>(invokeCommand, 'create_free_conversation', {
-        input: { title },
+        input,
       });
     },
     async listFreeConversations(): Promise<FreeConversation[]> {
@@ -334,6 +543,26 @@ export function createOrbitClient(invokeCommand: InvokeCommand) {
     },
     async renameFreeConversation(input: { id: string; title: string }): Promise<FreeConversation> {
       return invokeData<FreeConversation>(invokeCommand, 'rename_free_conversation', { input });
+    },
+    async updateFreeConversationModel(input: {
+      id: string;
+      modelId: string;
+    }): Promise<FreeConversation> {
+      return invokeData<FreeConversation>(invokeCommand, 'update_free_conversation_model', {
+        input,
+      });
+    },
+    async previewDeleteFreeConversation(id: string): Promise<DeleteFreeConversationPreview> {
+      return invokeData<DeleteFreeConversationPreview>(
+        invokeCommand,
+        'preview_delete_free_conversation',
+        { id },
+      );
+    },
+    async deleteFreeConversation(id: string): Promise<{ id: string }> {
+      return invokeData<{ id: string }>(invokeCommand, 'delete_free_conversation', {
+        input: { id, confirmed: true },
+      });
     },
     async appendFreeConversationMessage(input: {
       conversationId: string;
@@ -361,11 +590,19 @@ export function createOrbitClient(invokeCommand: InvokeCommand) {
       });
       return result.status;
     },
-    async sendFreeChatMessage(input: {
-      conversationId: string;
-      content: string;
-    }): Promise<FreeChatTurn> {
-      return invokeData<FreeChatTurn>(invokeCommand, 'send_free_chat_message', { input });
+    async sendFreeChatMessage(
+      input: {
+        conversationId: string;
+        content: string;
+      },
+      onEvent: (event: FreeChatStreamEvent) => void,
+    ): Promise<FreeChatTurn> {
+      const eventChannel = createFreeChatChannel();
+      eventChannel.onmessage = onEvent;
+      return invokeData<FreeChatTurn>(invokeCommand, 'send_free_chat_message', {
+        input,
+        onEvent: eventChannel,
+      });
     },
     async interruptFreeChat(conversationId: string): Promise<'interrupt_requested'> {
       const result = await invokeData<{ status: 'interrupt_requested' }>(

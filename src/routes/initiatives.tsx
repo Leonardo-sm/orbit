@@ -1,16 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 
 import { orbitClient } from '@/app/orbit-client';
-import { InitiativeWorkspace } from '@/features/initiative/initiative-workspace';
-import { ProjectWorkspace } from '@/features/project/project-workspace';
+import { InitiativesPage } from '@/pages/initiatives/initiatives-page';
 
-export const Route = createFileRoute('/initiatives')({ component: InitiativesPage });
+export const Route = createFileRoute('/initiatives')({ component: InitiativesRoutePage });
 
-function InitiativesPage() {
-  return (
-    <>
-      <ProjectWorkspace client={orbitClient} />
-      <InitiativeWorkspace client={orbitClient} />
-    </>
-  );
+function InitiativesRoutePage() {
+  return <InitiativesPage client={orbitClient} />;
 }

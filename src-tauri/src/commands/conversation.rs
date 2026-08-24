@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, State};
 
 use crate::{
     application::{
         AppState, ConversationUseCaseError, FreeChatTurn, FreeChatTurnStatus, FreeChatUseCaseError,
+        RuntimeTurnEvent,
     },
     commands::contract::{CommandError, CommandResponse},
     domain::{Conversation, ConversationScope, LocalId, Message, MessageAuthor},
@@ -18,7 +19,7 @@ pub fn create_free_conversation(
 ) -> Result<CommandResponse<ConversationDto>, CommandError> {
     state
         .conversations
-        .create_free(input.title)
+        .create_free(input.title, input.model_id)
         .map(ConversationDto::from)
         .map(CommandResponse::success)
         .map_err(error)
@@ -59,6 +60,43 @@ pub fn rename_free_conversation(
         .map_err(error)
 }
 #[tauri::command]
+pub fn update_free_conversation_model(
+    input: UpdateConversationModelInput,
+    state: State<'_, AppState>,
+) -> Result<CommandResponse<ConversationDto>, CommandError> {
+    state
+        .conversations
+        .select_model(&parse_id(input.id)?, input.model_id)
+        .map(ConversationDto::from)
+        .map(CommandResponse::success)
+        .map_err(error)
+}
+#[tauri::command]
+pub fn preview_delete_free_conversation(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<CommandResponse<DeleteConversationPreviewDto>, CommandError> {
+    state
+        .conversations
+        .preview_delete(&parse_id(id)?)
+        .map(DeleteConversationPreviewDto::from)
+        .map(CommandResponse::success)
+        .map_err(error)
+}
+#[tauri::command]
+pub fn delete_free_conversation(
+    input: DeleteConversationInput,
+    state: State<'_, AppState>,
+) -> Result<CommandResponse<DeletedConversationDto>, CommandError> {
+    if !input.confirmed {
+        return Err(CommandError::conflict("Confirme a exclusão antes de remover a conversa."));
+    }
+    let id = parse_id(input.id)?;
+    state.free_chat.close(&id).map_err(free_chat_error)?;
+    state.conversations.delete_confirmed(&id, input.confirmed).map_err(error)?;
+    Ok(CommandResponse::success(DeletedConversationDto { id: id.as_str().to_owned() }))
+}
+#[tauri::command]
 pub fn append_free_conversation_message(
     input: AppendMessageInput,
     state: State<'_, AppState>,
@@ -96,37 +134,53 @@ pub fn start_free_chat(
         .free_chat
         .start(&id)
         .map(|()| {
-            emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Started);
+            emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Started, None);
             FreeChatRuntimeDto { status: "ready" }
         })
         .map(CommandResponse::success)
         .map_err(free_chat_error)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn send_free_chat_message(
     input: SendFreeChatMessageInput,
+    on_event: Channel<FreeChatEvent>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<CommandResponse<FreeChatTurnDto>, CommandError> {
     let id = parse_id(input.conversation_id)?;
-    emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Responding);
-    state
-        .free_chat
-        .send(&id, input.content)
-        .map(|turn| {
-            emit_free_chat_event(
-                &app,
-                id.as_str(),
-                match turn.status {
-                    FreeChatTurnStatus::Completed => FreeChatEventKind::Completed,
-                    FreeChatTurnStatus::Interrupted => FreeChatEventKind::Interrupted,
-                },
-            );
-            FreeChatTurnDto::from(turn)
-        })
-        .map(CommandResponse::success)
-        .map_err(free_chat_error)
+    send_free_chat_channel_event(&on_event, id.as_str(), FreeChatEventKind::Started, None);
+    emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Responding, None);
+    let result = state.free_chat.send(&id, input.content, |event| match event {
+        RuntimeTurnEvent::ReasoningSummaryDelta(delta) => send_free_chat_channel_event(
+            &on_event,
+            id.as_str(),
+            FreeChatEventKind::ReasoningDelta,
+            Some(delta),
+        ),
+        RuntimeTurnEvent::ResponseDelta(delta) => send_free_chat_channel_event(
+            &on_event,
+            id.as_str(),
+            FreeChatEventKind::AnswerDelta,
+            Some(delta),
+        ),
+    });
+    match result {
+        Ok(turn) => {
+            let kind = match turn.status {
+                FreeChatTurnStatus::Completed => FreeChatEventKind::Completed,
+                FreeChatTurnStatus::Interrupted => FreeChatEventKind::Interrupted,
+            };
+            send_free_chat_channel_event(&on_event, id.as_str(), kind, None);
+            emit_free_chat_event(&app, id.as_str(), kind, None);
+            Ok(CommandResponse::success(FreeChatTurnDto::from(turn)))
+        }
+        Err(error) => {
+            send_free_chat_channel_event(&on_event, id.as_str(), FreeChatEventKind::Failed, None);
+            emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Failed, None);
+            Err(free_chat_error(error))
+        }
+    }
 }
 
 #[tauri::command]
@@ -140,7 +194,7 @@ pub fn interrupt_free_chat(
         .free_chat
         .interrupt(&id)
         .map(|()| {
-            emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Interrupted);
+            emit_free_chat_event(&app, id.as_str(), FreeChatEventKind::Interrupted, None);
             FreeChatRuntimeDto { status: "interrupt_requested" }
         })
         .map(CommandResponse::success)
@@ -151,12 +205,25 @@ pub fn interrupt_free_chat(
 #[serde(rename_all = "camelCase")]
 pub struct CreateConversationInput {
     title: String,
+    model_id: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameConversationInput {
     id: String,
     title: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConversationModelInput {
+    id: String,
+    model_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteConversationInput {
+    id: String,
+    confirmed: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,8 +244,20 @@ pub struct ConversationDto {
     id: String,
     scope: &'static str,
     title: String,
+    model_id: String,
     created_at_epoch_millis: i64,
     updated_at_epoch_millis: i64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteConversationPreviewDto {
+    id: String,
+    title: String,
+    message_count: u64,
+}
+#[derive(Serialize)]
+pub struct DeletedConversationDto {
+    id: String,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,8 +287,18 @@ impl From<Conversation> for ConversationDto {
             id: value.id().as_str().to_owned(),
             scope: scope(value.scope()),
             title: value.title().to_owned(),
+            model_id: value.model_id().to_owned(),
             created_at_epoch_millis: value.created_at_epoch_millis(),
             updated_at_epoch_millis: value.updated_at_epoch_millis(),
+        }
+    }
+}
+impl From<crate::application::DeleteConversationPreview> for DeleteConversationPreviewDto {
+    fn from(value: crate::application::DeleteConversationPreview) -> Self {
+        Self {
+            id: value.conversation_id.as_str().to_owned(),
+            title: value.title,
+            message_count: value.message_count,
         }
     }
 }
@@ -260,6 +349,9 @@ const fn message_author(value: MessageAuthor) -> &'static str {
 }
 fn error(value: ConversationUseCaseError<ConversationStoreError>) -> CommandError {
     match value {
+        ConversationUseCaseError::ConfirmationRequired => {
+            CommandError::conflict("Confirme a exclusão antes de remover a conversa.")
+        }
         ConversationUseCaseError::Missing => CommandError::not_found("A conversa não existe mais."),
         ConversationUseCaseError::Domain(_) => {
             CommandError::validation("Os dados da conversa são inválidos.")
@@ -281,6 +373,9 @@ fn free_chat_error(
         FreeChatUseCaseError::Conversation(ConversationUseCaseError::Domain(_)) => {
             CommandError::validation("A mensagem do chat é inválida.")
         }
+        FreeChatUseCaseError::Conversation(ConversationUseCaseError::ConfirmationRequired) => {
+            CommandError::conflict("A operação exige confirmação.")
+        }
         FreeChatUseCaseError::TurnInProgress => {
             CommandError::conflict("Esta conversa já possui uma resposta em andamento.")
         }
@@ -297,15 +392,35 @@ fn free_chat_error(
         ),
     }
 }
-fn emit_free_chat_event(app: &AppHandle, conversation_id: &str, kind: FreeChatEventKind) {
+fn emit_free_chat_event(
+    app: &AppHandle,
+    conversation_id: &str,
+    kind: FreeChatEventKind,
+    delta: Option<String>,
+) {
     let _ = app.emit(
         FREE_CHAT_EVENT,
         FreeChatEvent {
             conversation_id: conversation_id.to_owned(),
             kind,
+            delta,
             occurred_at_epoch_millis: current_epoch_millis(),
         },
     );
+}
+
+fn send_free_chat_channel_event(
+    channel: &Channel<FreeChatEvent>,
+    conversation_id: &str,
+    kind: FreeChatEventKind,
+    delta: Option<String>,
+) {
+    let _ = channel.send(FreeChatEvent {
+        conversation_id: conversation_id.to_owned(),
+        kind,
+        delta,
+        occurred_at_epoch_millis: current_epoch_millis(),
+    });
 }
 fn current_epoch_millis() -> i64 {
     std::time::SystemTime::now()

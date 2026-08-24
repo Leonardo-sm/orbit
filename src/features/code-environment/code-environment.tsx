@@ -16,6 +16,7 @@ import { InlineAlert } from '../../shared/ui/inline-alert/inline-alert';
 import { Input } from '../../shared/ui/input/input';
 import { Select } from '../../shared/ui/select/select';
 import { Surface } from '../../shared/ui/surface/surface';
+import { cn } from '../../shared/lib/cn';
 
 export type CodeEnvironmentClient = CodexSessionClient & {
   connectCodeRepository(input: {
@@ -35,7 +36,13 @@ export type CodeEnvironmentClient = CodexSessionClient & {
   runCodexAnalysis(initiativeId: string): Promise<CodexAnalysis>;
 };
 
-export function CodeEnvironmentWorkspace({ client }: { client: CodeEnvironmentClient }) {
+export function CodeEnvironmentWorkspace({
+  client,
+  variant = 'standalone',
+}: {
+  client: CodeEnvironmentClient;
+  variant?: 'panel' | 'standalone';
+}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string>();
   const [initiatives, setInitiatives] = useState<Initiative[]>([]);
@@ -128,7 +135,11 @@ export function CodeEnvironmentWorkspace({ client }: { client: CodeEnvironmentCl
   return (
     <section
       aria-labelledby="code-environment-title"
-      className="mt-12 rounded-orbit-lg border border-orbit-workspace-border p-5"
+      className={cn(
+        variant === 'standalone'
+          ? 'mt-12 rounded-orbit-lg border border-orbit-workspace-border p-5'
+          : 'min-w-0 p-4',
+      )}
     >
       <h2 id="code-environment-title" className="text-sm font-semibold text-orbit-workspace-text">
         Código e ambiente
@@ -148,7 +159,10 @@ export function CodeEnvironmentWorkspace({ client }: { client: CodeEnvironmentCl
         />
       ) : null}
       {!repository && projectId ? (
-        <form className="mt-3 flex gap-2" onSubmit={(event) => void connect(event)}>
+        <form
+          className={cn('mt-3 flex gap-2', variant === 'panel' && 'flex-col')}
+          onSubmit={(event) => void connect(event)}
+        >
           <Input
             aria-label="Caminho do repositório"
             name="repositoryPath"

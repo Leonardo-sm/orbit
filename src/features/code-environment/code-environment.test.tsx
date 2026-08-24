@@ -42,6 +42,7 @@ function client(
     getCodeEnvironment: vi.fn().mockResolvedValue(undefined),
     getCodeRepository: vi.fn().mockResolvedValue({
       id: 'repository-1',
+      projectId: 'project-1',
       name: 'orbit',
       branch: 'main',
       state: 'clean',

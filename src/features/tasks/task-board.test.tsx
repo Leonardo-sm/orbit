@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -15,11 +16,14 @@ describe('TaskBoard', () => {
       priority: 'normal',
       updatedAtEpochMillis: 1,
     });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <TaskBoard
-        client={{ createTask, listTasks: vi.fn().mockResolvedValue([]), transitionTask: vi.fn() }}
-        initiativeId="initiative-1"
-      />,
+      <QueryClientProvider client={queryClient}>
+        <TaskBoard
+          client={{ createTask, listTasks: vi.fn().mockResolvedValue([]), transitionTask: vi.fn() }}
+          initiativeId="initiative-1"
+        />
+      </QueryClientProvider>,
     );
 
     await user.type(screen.getByLabelText('Título da tarefa'), 'Testar');

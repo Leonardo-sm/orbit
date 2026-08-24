@@ -6,7 +6,13 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   optimizeDeps: {
-    include: ['aria-query', 'lz-string', 'pretty-format'],
+    include: [
+      '@tauri-apps/api/core',
+      '@tauri-apps/api/window',
+      'aria-query',
+      'lz-string',
+      'pretty-format',
+    ],
   },
   plugins: [react(), storybookTest({ configDir: '.storybook' })],
   resolve: {

@@ -15,23 +15,30 @@ describe('App', () => {
       await screen.findByRole('heading', { name: 'O que vamos colocar em órbita?' }),
     ).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Navegação principal' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Nova iniciativa' })).toBeInTheDocument();
+    expect(screen.getByRole('banner', { name: 'Barra de título do Orbit' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Controles da janela' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Nova iniciativa' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Projetos' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Iniciativas' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Jira' })).not.toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Conversas recentes' })).toBeInTheDocument();
+    expect(document.querySelectorAll('aside')).toHaveLength(1);
 
-    await user.click(screen.getByRole('link', { name: 'Código' }));
-    expect(await screen.findByRole('heading', { name: 'Código' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Workspace' })).toHaveAttribute('aria-current', 'page');
+    await user.click(screen.getByRole('button', { name: 'Code' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Converse com o código no contexto certo' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Projects e Worktrees' })).toBeInTheDocument();
+    expect(document.querySelectorAll('aside')).toHaveLength(1);
 
-    await user.click(screen.getByRole('link', { name: 'Início' }));
+    await user.click(screen.getByRole('button', { name: 'Chat' }));
     expect(
       await screen.findByRole('heading', { name: 'O que vamos colocar em órbita?' }),
     ).toBeInTheDocument();
 
     expect(screen.getByLabelText('Mensagem para o Orbit')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Usar tema claro' })).toBeInTheDocument();
-
-    await user.click(screen.getByRole('link', { name: 'Jira' }));
-    expect(
-      await screen.findByText('A integração Jira entra após a primeira alpha.'),
-    ).toBeInTheDocument();
 
     await user.click(screen.getByRole('link', { name: 'Configurações' }));
     expect(

@@ -90,7 +90,7 @@ impl CodexSessionService {
             .map_err(CodexSessionUseCaseError::Environment)?;
         let _context = build_context(initiative_id, workspace)?;
 
-        let mut client = self.gateway.start().map_err(CodexSessionUseCaseError::Runtime)?;
+        let client = self.gateway.start().map_err(CodexSessionUseCaseError::Runtime)?;
         client.initialize().map_err(CodexSessionUseCaseError::Runtime)?;
         let runtime_thread =
             client.start_thread(&working_directory).map_err(CodexSessionUseCaseError::Runtime)?;
@@ -140,7 +140,7 @@ impl CodexSessionService {
         if session.status() != CodexSessionStatus::Active {
             return Err(CodexSessionUseCaseError::SessionNotActive);
         }
-        let mut client = self
+        let client = self
             .live_sessions
             .lock()
             .map_err(|_| CodexSessionUseCaseError::Unavailable)?

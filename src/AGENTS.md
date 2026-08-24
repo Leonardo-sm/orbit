@@ -47,6 +47,14 @@ instruções específicas futuras, ou o `README.md` de catálogo.
 - Mantenha `tanstackRouter(...)` antes de `react()` no `vite.config.ts`. O plugin é dependência de
   desenvolvimento; o runtime permanece em `@tanstack/react-router`.
 
+## Páginas e features
+
+- Páginas vivem em `src/pages/<nome-em-kebab-case>/` e compõem uma rota, layout e dependências.
+- Features vivem em `src/features/` e representam capacidades complexas reutilizáveis, reunindo
+  componentes, hooks e estado de apresentação. Uma página consome features; não é uma feature.
+- Não crie um componente de feature que replique uma página inteira (por exemplo, `*Workspace`)
+  apenas para que a página o renderize. A página deve compor os blocos de feature explicitamente.
+
 ## Qualidade
 
 Depois de alterar um componente compartilhado, execute formatação, lint, testes unitários,
@@ -60,3 +68,13 @@ Storybook e build aplicáveis. Mantenha `className` previsível com `cn` de `sha
   afetadas. Não use `workspace-refresh.ts` como mecanismo de sincronização.
 - Chamadas ao core local usam `networkMode: 'always'`, sem retry automático, refetch por foco ou
   reconexão. O erro visível é traduzido pela feature, sem expor detalhes internos.
+
+## Localização obrigatória
+
+- Nenhum texto visível ao usuário pode ser literal no JSX/TSX: rótulos, títulos, descrições,
+  placeholders, mensagens de estado/erro, `aria-label`, `title` e textos de botões usam `t(...)`.
+- Adicione as chaves em `src/app/i18n/locales/pt-BR.ts`, agrupadas pelo domínio da tela ou feature,
+  antes de usá-las. Não duplique textos entre componentes.
+- Esta regra vale para toda alteração de frontend, inclusive componentes compartilhados, páginas,
+  stories que exibem conteúdo e estados vazios. Exceções técnicas, como nomes de classes, IDs e
+  valores de testes, não são conteúdo de interface.

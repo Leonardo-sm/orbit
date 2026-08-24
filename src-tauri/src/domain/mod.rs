@@ -20,7 +20,10 @@ pub use approval::{
     ApprovalDecision, ApprovalDomainError, ApprovalEffect, ApprovalId, ApprovalRequest,
     ApprovalResolution,
 };
-pub use code_environment::{CodeEnvironment, CodeEnvironmentStatus, CodeRepository, WorktreeState};
+pub use code_environment::{
+    CodeChange, CodeEnvironment, CodeEnvironmentStatus, CodeRepository, WorkItem, WorkStatus,
+    WorkType, WorktreeState,
+};
 pub use codex_session::{
     CodexSession, CodexSessionDomainError, CodexSessionId, CodexSessionStatus,
 };

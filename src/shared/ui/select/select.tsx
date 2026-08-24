@@ -9,6 +9,7 @@ export type SelectOption = { label: string; value: string };
 export function Select({
   'aria-label': ariaLabel,
   className,
+  disabled = false,
   id,
   onValueChange,
   options,
@@ -17,6 +18,7 @@ export function Select({
 }: {
   'aria-label': string;
   className?: string;
+  disabled?: boolean;
   id?: string;
   onValueChange: (value: string) => void;
   options: readonly SelectOption[];
@@ -26,7 +28,7 @@ export function Select({
   const rootValue = value === undefined ? {} : { value };
 
   return (
-    <SelectPrimitive.Root onValueChange={onValueChange} {...rootValue}>
+    <SelectPrimitive.Root disabled={disabled} onValueChange={onValueChange} {...rootValue}>
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={cn(selectTrigger, className)}

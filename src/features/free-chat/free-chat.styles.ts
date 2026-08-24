@@ -1,8 +1,6 @@
-export const chatWorkspace =
-  'grid min-h-0 flex-1 overflow-hidden rounded-[1.35rem] border border-orbit-workspace-border bg-orbit-workspace-raised shadow-[0_24px_70px_-36px_rgba(44,28,100,0.45)] lg:grid-cols-[15rem_minmax(0,1fr)]';
+export const chatWorkspace = 'flex min-h-0 flex-1 overflow-hidden bg-orbit-workspace-raised';
 
-export const historyPanel =
-  'hidden min-h-0 border-r border-orbit-workspace-border bg-orbit-workspace-subtle px-3 py-4 lg:flex lg:flex-col';
+export const historyPanel = 'flex h-full min-h-0 flex-col';
 
 export const historyHeader = 'flex items-center justify-between gap-3 px-2';
 export const historyLabel =
@@ -12,7 +10,7 @@ export const historyTitle = 'mt-0.5 text-sm font-semibold text-orbit-workspace-t
 export const newChatButton =
   'mt-5 flex w-full items-center justify-center gap-2 rounded-orbit-md bg-orbit-accent px-3 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-12px_var(--orbit-color-accent)] transition hover:-translate-y-0.5 hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orbit-focus';
 
-export const conversationList = 'mt-5 min-h-0 space-y-1 overflow-y-auto';
+export const conversationList = 'mt-5 min-h-0 flex-1 space-y-1 overflow-y-auto';
 export const conversationButton =
   'flex w-full items-start gap-2 rounded-orbit-md px-2.5 py-2 text-left text-xs transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orbit-focus';
 export const conversationButtonActive = 'bg-orbit-workspace-raised text-orbit-workspace-text';
@@ -43,6 +41,7 @@ export const composerTextarea =
   'w-full resize-none border-0 bg-transparent px-1 py-1 text-[0.95rem] leading-6 text-orbit-workspace-text outline-none placeholder:text-orbit-workspace-muted/75 disabled:opacity-60';
 export const composerFooter = 'mt-2 flex items-center justify-between gap-4';
 export const composerHint = 'hidden text-[0.68rem] text-orbit-workspace-muted sm:block';
+export const composerModelSelect = 'h-8 min-w-36 text-xs';
 export const composerAction =
   'ml-auto grid size-9 shrink-0 place-items-center rounded-orbit-md bg-orbit-accent text-white shadow-sm transition hover:-translate-y-0.5 hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orbit-focus disabled:translate-y-0 disabled:cursor-not-allowed disabled:opacity-35';
 
@@ -69,6 +68,15 @@ export const userMessage =
   'max-w-[85%] self-end rounded-[1rem] rounded-br-sm bg-orbit-user-message px-4 py-3 text-sm leading-6 text-orbit-workspace-text';
 export const assistantMessage =
   'flex max-w-[92%] items-start gap-3 self-start text-sm leading-7 text-orbit-workspace-text';
+export const reasoningPanel =
+  'mb-3 max-w-2xl rounded-orbit-md border border-orbit-workspace-border bg-orbit-workspace-subtle/70 px-3 py-2 text-orbit-workspace-muted';
+export const reasoningSummary =
+  'flex cursor-pointer list-none items-center gap-2 text-xs font-semibold [&::-webkit-details-marker]:hidden';
+export const reasoningBody =
+  'mt-2 whitespace-pre-wrap border-t border-orbit-workspace-border pt-2 text-xs leading-5';
+export const streamingAnswer = 'whitespace-pre-wrap';
+export const streamingCursor =
+  'ml-1 inline-block h-4 w-0.5 translate-y-0.5 animate-pulse rounded-full bg-orbit-accent';
 
 export const statusMessage =
   'absolute bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-orbit-workspace-border bg-orbit-workspace-raised/95 px-3 py-1 text-[0.68rem] text-orbit-workspace-muted shadow-lg backdrop-blur';

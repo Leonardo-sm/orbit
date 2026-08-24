@@ -16,6 +16,7 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| -> Result<(), Box<dyn std::error::Error>> {
             let database_path = app.path().app_local_data_dir()?.join("orbit.sqlite3");
             app.manage(AppState::with_database(database_path)?);
@@ -44,6 +45,26 @@ pub fn run() {
             commands::workspace::search_workspace,
             commands::workspace::export_local_backup,
             commands::code_environment::connect_code_repository,
+            commands::code_environment::preview_repository_import,
+            commands::code_environment::confirm_repository_import,
+            commands::code_environment::list_code_repositories,
+            commands::code_environment::list_code_work,
+            commands::code_environment::create_code_work,
+            commands::code_environment::open_work_conversation,
+            commands::code_environment::list_work_conversation_messages,
+            commands::code_environment::send_work_chat_message,
+            commands::code_environment::interrupt_work_chat,
+            commands::code_environment::list_project_worktrees,
+            commands::code_environment::preview_project_worktree,
+            commands::code_environment::confirm_project_worktree,
+            commands::code_environment::open_repository_conversation,
+            commands::code_environment::list_repository_conversation_messages,
+            commands::code_environment::send_repository_chat_message,
+            commands::code_environment::interrupt_repository_chat,
+            commands::code_environment::open_worktree_conversation,
+            commands::code_environment::list_worktree_conversation_messages,
+            commands::code_environment::send_worktree_chat_message,
+            commands::code_environment::interrupt_worktree_chat,
             commands::code_environment::get_code_repository,
             commands::code_environment::get_code_environment,
             commands::code_environment::preview_worktree_creation,
@@ -57,6 +78,9 @@ pub fn run() {
             commands::conversation::list_free_conversations,
             commands::conversation::get_free_conversation,
             commands::conversation::rename_free_conversation,
+            commands::conversation::update_free_conversation_model,
+            commands::conversation::preview_delete_free_conversation,
+            commands::conversation::delete_free_conversation,
             commands::conversation::append_free_conversation_message,
             commands::conversation::list_free_conversation_messages,
             commands::conversation::start_free_chat,

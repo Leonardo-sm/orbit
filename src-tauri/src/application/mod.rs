@@ -19,22 +19,26 @@ mod workspace;
 pub use agent_runtime::{AgentRuntime, RuntimeDiagnosticsService};
 pub use app_state::AppState;
 pub use code_environment::{
-    ChangePreview, CodeEnvironmentService, CodeEnvironmentUseCaseError, EnvironmentSummary,
-    RepositorySummary,
+    ChangePreview, CodeChangePreview, CodeChangeSummary, CodeEnvironmentService,
+    CodeEnvironmentUseCaseError, EnvironmentSummary, RepositoryImportPreview, RepositorySummary,
+    WorkSummary, WorktreeContextSummary,
 };
 pub use codex_contextual::{CodexAnalysisResult, CodexContextualError, CodexContextualService};
 pub use codex_interactive::CodexInteractiveService;
 pub use codex_session::{
     CodexSessionRepository, CodexSessionService, CodexSessionSummary, CodexSessionUseCaseError,
 };
-pub use conversation::{ConversationRepository, ConversationService, ConversationUseCaseError};
+pub use conversation::{
+    ConversationRepository, ConversationService, ConversationUseCaseError,
+    DeleteConversationPreview,
+};
 pub use execution_recovery::{ExecutionMetadataRepository, ExecutionRecoveryService};
 pub use free_chat::{
     FreeChatService, FreeChatSessionFactory, FreeChatTurn, FreeChatTurnStatus, FreeChatUseCaseError,
 };
 pub use interactive_agent_session::{
-    InteractiveAgentSession, RuntimeThreadReference, RuntimeTurnCompletion, RuntimeTurnReference,
-    RuntimeTurnState,
+    InteractiveAgentSession, RuntimeAccess, RuntimeThreadReference, RuntimeTurnCompletion,
+    RuntimeTurnEvent, RuntimeTurnReference, RuntimeTurnState,
 };
 pub use system_status::SystemStatusService;
 pub use workspace::{

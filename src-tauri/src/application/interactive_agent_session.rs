@@ -5,17 +5,33 @@
 
 use std::path::Path;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeAccess {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
 /// An opaque runtime thread identifier. It is a core-only persistence value
 /// and must never be serialized in a WebView contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeThreadReference(String);
+pub struct RuntimeThreadReference {
+    id: String,
+    access: RuntimeAccess,
+}
 
 impl RuntimeThreadReference {
+    #[cfg(test)]
     pub(crate) fn new(value: String) -> Self {
-        Self(value)
+        Self { id: value, access: RuntimeAccess::ReadOnly }
+    }
+    pub(crate) fn with_access(value: String, access: RuntimeAccess) -> Self {
+        Self { id: value, access }
     }
     pub(crate) fn as_str(&self) -> &str {
-        &self.0
+        &self.id
+    }
+    pub(crate) const fn access(&self) -> RuntimeAccess {
+        self.access
     }
 }
 
@@ -47,36 +63,48 @@ pub struct RuntimeTurnCompletion {
     pub response: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeTurnEvent {
+    ReasoningSummaryDelta(String),
+    ResponseDelta(String),
+}
+
 /// A long-lived interactive runtime connection.
-///
-/// All lifecycle operations remain inside the native owner.
 pub trait InteractiveAgentSession {
     type Error: std::error::Error;
 
-    fn initialize(&mut self) -> Result<(), Self::Error>;
+    fn initialize(&self) -> Result<(), Self::Error>;
 
-    fn start_thread(
-        &mut self,
+    fn start_thread(&self, working_directory: &Path)
+        -> Result<RuntimeThreadReference, Self::Error>;
+
+    fn start_thread_with_access(
+        &self,
         working_directory: &Path,
-    ) -> Result<RuntimeThreadReference, Self::Error>;
+        _access: RuntimeAccess,
+    ) -> Result<RuntimeThreadReference, Self::Error> {
+        self.start_thread(working_directory)
+    }
 
     fn start_turn(
-        &mut self,
+        &self,
         thread: &RuntimeThreadReference,
         prompt: &str,
+        model_id: &str,
     ) -> Result<RuntimeTurnReference, Self::Error>;
 
     fn interrupt_turn(
-        &mut self,
+        &self,
         thread: &RuntimeThreadReference,
         turn: &RuntimeTurnReference,
     ) -> Result<(), Self::Error>;
 
     fn wait_for_turn(
-        &mut self,
+        &self,
         thread: &RuntimeThreadReference,
         turn: &RuntimeTurnReference,
+        on_event: &mut dyn FnMut(RuntimeTurnEvent),
     ) -> Result<RuntimeTurnCompletion, Self::Error>;
 
-    fn close(&mut self) -> Result<(), Self::Error>;
+    fn close(&self) -> Result<(), Self::Error>;
 }
